@@ -66,6 +66,7 @@ class Client(private val context: Context, private val store: Store) {
     private var multicast: WifiManager.MulticastLock? = null
     private var wifi: WifiManager.WifiLock? = null
     private var autoDone = false
+    private companion object { const val GATEWAY = "puerta:" }
 
     // --- busqueda ---
     fun search() {
@@ -94,6 +95,8 @@ class Client(private val context: Context, private val store: Store) {
             val cm = context.getSystemService(ConnectivityManager::class.java)
             val gateway = cm.getLinkProperties(cm.activeNetwork)?.routes?.firstOrNull { it.isDefaultRoute }?.gateway?.hostAddress
             for (h in store.hosts.value) for (a in listOfNotNull(h.address, gateway)) if (reachable(a)) { found(Found(h.id, h.name, a, Wire.PORT)); break }
+            // Primera vez con hotspot: el anuncio en la red puede no llegar, asi que se toca la puerta del telefono.
+            if (gateway != null && _state.value.hosts.none { it.address == gateway } && reachable(gateway)) found(Found(GATEWAY + gateway, "Android", gateway, Wire.PORT))
         }
     }
 
@@ -101,7 +104,9 @@ class Client(private val context: Context, private val store: Store) {
 
     private fun found(f: Found) {
         if (f.id == store.deviceId) return
-        _state.update { st -> st.copy(hosts = st.hosts.filter { it.id != f.id } + f, phase = if (st.phase == Phase.SEARCHING) Phase.FOUND else st.phase) }
+        // El mismo telefono visto dos veces: gana el que trae su identidad.
+        if (f.id.startsWith(GATEWAY) && _state.value.hosts.any { it.address == f.address }) return
+        _state.update { st -> st.copy(hosts = st.hosts.filter { it.id != f.id && !(it.id.startsWith(GATEWAY) && it.address == f.address) } + f, phase = if (st.phase == Phase.SEARCHING) Phase.FOUND else st.phase) }
         if (!autoDone && run == null && store.settings.value.autoConnect && store.hosts.value.any { it.id == f.id }) connect(f)
     }
 
@@ -186,7 +191,12 @@ class Client(private val context: Context, private val store: Store) {
                         _state.update { it.copy(phase = Phase.CODE, code = Pairing.code(seen, store.deviceId, mine, n)) } }
                     Wire.PAIR_RESULT -> { val j = JSONObject(f.text()); if (!j.getBoolean("ok")) throw Stop(Trouble.DENIED)
                         store.saveHost(KnownHost(at.id, at.name, "", seen, j.getString("token"), at.address, System.currentTimeMillis())) }
-                    Wire.WELCOME -> { known?.let { store.saveHost(it.copy(address = at.address, lastSeen = System.currentTimeMillis())) }
+                    Wire.WELCOME -> { val j = JSONObject(f.text()); val id = j.getString("id")
+                        store.hosts.value.firstOrNull { it.id == at.id }?.let { h ->
+                            if (h.id != id) store.forgetHost(h.id)
+                            store.saveHost(h.copy(id = id, name = j.optString("name", h.name), address = at.address, lastSeen = System.currentTimeMillis()))
+                            at = at.copy(id = id, name = j.optString("name", h.name))
+                        }
                         _state.update { it.copy(phase = if (it.phase == Phase.RECONNECTING) it.phase else Phase.PREPARING, code = null) }; begin() }
                     Wire.VIDEO_CONFIG -> { val j = JSONObject(f.text()); live?.close()
                         live = LiveVideo(at.address, j.getInt("port"), j.getInt("session"), j.getString("key").chunked(2).map { it.toInt(16).toByte() }.toByteArray(), j.getInt("w"), j.getInt("h")) }
