@@ -45,7 +45,7 @@ internal class Screen(
     private fun format(tuned: Boolean) = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         setInteger(MediaFormat.KEY_BIT_RATE, kbps * 1000)
-        setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+        setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
         setInteger(MediaFormat.KEY_FRAME_RATE, fps)
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, -1)          // cuadros completos solo cuando la tablet los pide
         setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 40_000) // al quedarse quieta, la imagen se afina sola
@@ -58,6 +58,9 @@ internal class Screen(
         setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
         if (tuned) {
             setInteger(MediaFormat.KEY_OPERATING_RATE, 240)
+            if (Build.VERSION.SDK_INT >= 31) {   // piso de calidad: el texto nunca se emborrona al moverse
+                setInteger(MediaFormat.KEY_VIDEO_QP_I_MAX, 30); setInteger(MediaFormat.KEY_VIDEO_QP_P_MAX, 32)
+            }
             setInteger("vendor.qti-ext-enc-low-latency.enable", 1)
         }
     }

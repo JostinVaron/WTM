@@ -66,7 +66,7 @@ class Client(private val context: Context, private val store: Store) {
     private var multicast: WifiManager.MulticastLock? = null
     private var wifi: WifiManager.WifiLock? = null
     private var autoDone = false
-    private companion object { const val GATEWAY = "puerta:" }
+    private companion object { const val GATEWAY = "puerta:"; const val NONE = Long.MAX_VALUE }
 
     // --- busqueda ---
     fun search() {
@@ -208,7 +208,7 @@ class Client(private val context: Context, private val store: Store) {
             }
         }
 
-        private fun begin() { val (w, h, d) = size; out?.write(Wire.START, JSONObject().put("w", w).put("h", h).put("dpi", d).put("kbps", 20_000).put("max", 50_000).toString()) }
+        private fun begin() { val (w, h, d) = size; out?.write(Wire.START, JSONObject().put("w", w).put("h", h).put("dpi", d).put("kbps", 45_000).put("max", 80_000).toString()) }
         fun resize(w: Int, h: Int) { thread { runCatching { begin() } } }
         fun send(m: ByteArray) { live?.send(m) }
         fun surfaceChanged(s: Surface?) { live?.surface(s) }
@@ -225,7 +225,7 @@ class Client(private val context: Context, private val store: Store) {
             private val up = Uplink(key, session) { runCatching { udp.write(it) } }
             @Volatile private var closed = false
             private var rtt = 5_000_000L; private var offsetUs = 0L; private var bestRtt = Long.MAX_VALUE; private var bestAt = 0L
-            private var frames = 0; private var bytes = 0L; private var lagSum = 0L; private var lagN = 0; private var floor = Long.MAX_VALUE
+            private var frames = 0; private var bytes = 0L; private var lagSum = 0L; private var lagN = 0; private var floor = NONE; private val fed = LongArray(64); private val fedFor = LongArray(64); private var decSum = 0L
             private val looper = HandlerThread("wtm-decodificador", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
             private var codec: MediaCodec? = null
             private var fresh = true
@@ -262,7 +262,7 @@ class Client(private val context: Context, private val store: Store) {
                 val r = now / 1000 - n.echoUs - (n.sentUs - n.receivedUs)
                 if (r < 0) return
                 rtt = (rtt * 7 + r * 1000) / 8
-                if (r <= bestRtt || now - bestAt > 10_000_000_000L) { bestRtt = r; bestAt = now; offsetUs = (n.receivedUs + n.sentUs) / 2 - (n.echoUs + now / 1000) / 2 }
+                if (r <= bestRtt || now - bestAt > 10_000_000_000L) { bestRtt = r; bestAt = now; floor = NONE; offsetUs = (n.receivedUs + n.sentUs) / 2 - (n.echoUs + now / 1000) / 2 }
             }
 
             private fun watch() {
@@ -280,6 +280,8 @@ class Client(private val context: Context, private val store: Store) {
                         up.loss = ((rx.recovered - lossMark) * 100 / maxOf(1L, bytes / Stream.DATAGRAM)).toInt().coerceIn(0, 255); lossMark = rx.recovered
                         val lag = if (lagN > 0) (lagSum / lagN / 1000).toInt() else 0
                         val f = frames; val b = bytes
+                        if (f > 0) Log.i("medida", "fps=${(f / dt).toInt()} total=${lag}ms decod=${decSum / maxOf(1, lagN) / 1_000_000}ms red=${rtt / 100_000 / 10f}ms cola=${up.queueDelay / 10f}ms mbps=${(b * 8 / dt / 1e6f).toInt()} recup=${rx.recovered} perd=${rx.lost}")
+                        decSum = 0
                         frames = 0; bytes = 0; seen = 0; lagSum = 0; lagN = 0
                         _state.update { it.copy(fps = (f / dt).toInt(), mbps = b * 8 / dt / 1e6f, rtt = rtt / 1e6f, latency = if (lag > 0) lag else it.latency) }
                     }
@@ -288,7 +290,7 @@ class Client(private val context: Context, private val store: Store) {
 
             private fun picture(p: Picture) {
                 val way = System.nanoTime() / 1000 + offsetUs - p.encodedUs
-                floor = minOf(floor + 20, way)
+                floor = if (floor == NONE) way else minOf(floor + 20, way)
                 up.queueDelay = ((up.queueDelay * 3L + (way - floor) / 100) / 4).toInt().coerceIn(0, 60_000)
                 if (!everLive) { everLive = true; _state.update { it.copy(phase = Phase.LIVE, trouble = null) } }
                 synchronized(decode) {
@@ -302,7 +304,7 @@ class Client(private val context: Context, private val store: Store) {
             }
 
             private fun drain(c: MediaCodec) { while (free.isNotEmpty() && waiting.isNotEmpty()) { val (d, t) = waiting.removeFirst(); feed(c, free.removeFirst(), ByteBuffer.wrap(d), t) } }
-            private fun feed(c: MediaCodec, i: Int, d: ByteBuffer, t: Long) { try { val b = c.getInputBuffer(i)!!; b.clear(); val n = d.remaining(); b.put(d); c.queueInputBuffer(i, 0, n, t, 0) } catch (e: Exception) { Log.w("video", "entrada", e) } }
+            private fun feed(c: MediaCodec, i: Int, d: ByteBuffer, t: Long) { try { val b = c.getInputBuffer(i)!!; b.clear(); val n = d.remaining(); b.put(d); val k = ((t / 1000) and 63).toInt(); fedFor[k] = t; fed[k] = System.nanoTime(); c.queueInputBuffer(i, 0, n, t, 0) } catch (e: Exception) { Log.w("video", "entrada", e) } }
 
             /** Pantalla nueva = decodificador nuevo: solo puede empezar en un cuadro completo. */
             fun surface(s: Surface?) { open(s); synchronized(lock) { rx.restart() } }
@@ -318,6 +320,7 @@ class Client(private val context: Context, private val store: Store) {
                         // Hora "ahora": si llegan dos cuadros en el mismo refresco, Android muestra solo el mas nuevo.
                         try { m.releaseOutputBuffer(i, System.nanoTime()); frames++ } catch (e: IllegalStateException) { return }
                         lagSum += System.nanoTime() / 1000 + offsetUs - info.presentationTimeUs; lagN++
+                        val k = ((info.presentationTimeUs / 1000) and 63).toInt(); if (fedFor[k] == info.presentationTimeUs) decSum += System.nanoTime() - fed[k]
                     }
                     override fun onOutputFormatChanged(m: MediaCodec, f: MediaFormat) = Unit
                     override fun onError(m: MediaCodec, e: MediaCodec.CodecException) { Log.w("video", "decodificador", e) }

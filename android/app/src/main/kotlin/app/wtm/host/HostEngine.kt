@@ -219,7 +219,7 @@ class HostEngine(private val context: Context, private val store: Store) {
         fun listen(r: FrameReader) {
             try {
                 while (true) { val f = r.next(); when (f.type) {
-                    Main.STATS -> { val j = JSONObject(f.text()); _state.update { st -> st.copy(live = st.live?.copy(fps = j.getInt("fps"), mbps = j.getInt("kbps") / 1000f)) } }
+                    Main.STATS -> { val j = JSONObject(f.text()); if (j.getInt("fps") > 0) Log.i("medida", f.text()); _state.update { st -> st.copy(live = st.live?.copy(fps = j.getInt("fps"), mbps = j.getInt("kbps") / 1000f)) } }
                     Main.CLOSED -> { Log.i("motor", "pantalla cerrada ${f.text()}"); active?.phase("lost") }
                 } }
             } catch (e: Exception) { Log.w("motor", "termino", e) }

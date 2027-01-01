@@ -67,6 +67,7 @@ private class Live(private val app: FrameWriter) {
     private var kbps = 20_000
     private var ceiling = 50_000
     private var calm = 0
+    private var bad = 0
     private var lastRate = 0L
     @Volatile private var heard = 0L
     private var frames = 0; private var bytes = 0L; private var encodeUs = 0L
@@ -159,9 +160,10 @@ private class Live(private val app: FrameWriter) {
         val now = System.nanoTime()
         if (now - lastRate < 250_000_000L) return
         lastRate = now
+        if (delay < 250 && loss <= 20) bad = 0
         val next = when {
-            delay > 250 || loss > 20 -> { calm = 0; (kbps * 0.8).toInt().coerceAtLeast(5_000) }
-            delay < 80 && loss < 3 -> if (++calm > 8) (kbps * 1.05).toInt().coerceAtMost(ceiling) else kbps
+            delay > 250 || loss > 20 -> { calm = 0; if (++bad < 2) kbps else (kbps * 0.8).toInt().coerceAtLeast(12_000) }
+            delay < 80 && loss < 3 -> if (++calm > 3) (kbps * 1.12).toInt().coerceAtMost(ceiling) else kbps
             else -> { calm = 0; kbps }
         }
         if (next != kbps) { kbps = next; screen?.bitrate(next) }

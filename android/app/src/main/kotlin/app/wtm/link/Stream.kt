@@ -343,7 +343,7 @@ class Uplink(key: ByteArray, private val session: Int, private val send: (ByteBu
     @Synchronized
     fun tick(now: Long) {
         val quiet = now - lastSend
-        if (asks.isNotEmpty() || (queue.isNotEmpty() && quiet > 8_000_000) || quiet > 20_000_000) flush(now)
+        if (asks.isNotEmpty() || (queue.isNotEmpty() && quiet > 8_000_000) || quiet > 8_000_000) flush(now)
     }
 
     @Synchronized
