@@ -313,7 +313,9 @@ class Client(private val context: Context, private val store: Store) {
                 runCatching { codec?.stop() }; runCatching { codec?.release() }
                 codec = null; free.clear(); waiting.clear()
                 if (s == null || closed || !s.isValid) return@synchronized
+                fun build(fast: Boolean): MediaCodec {
                 val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_HEVC)
+                try {
                 c.setCallback(object : MediaCodec.Callback() {
                     override fun onInputBufferAvailable(m: MediaCodec, i: Int) = synchronized(decode) { if (m === codec) { free.addLast(i); drain(m) } }
                     override fun onOutputBufferAvailable(m: MediaCodec, i: Int, info: MediaCodec.BufferInfo) {
@@ -327,11 +329,18 @@ class Client(private val context: Context, private val store: Store) {
                 }, Handler(looper.looper))
                 fun format(fast: Boolean) = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, w, h).apply {
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4 * 1024 * 1024); setInteger(MediaFormat.KEY_PRIORITY, 0)
-                    if (fast) { setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt()); setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
-                        setInteger("vendor.qti-ext-dec-low-latency.enable", 1); setInteger("vendor.qti-ext-dec-picture-order.enable", 1) }
+                    val v = runCatching { Runtime.getRuntime().exec(arrayOf("getprop", "debug.wtm.dec")).inputStream.bufferedReader().readText().trim().split(",").map { it.toInt() } }.getOrNull()?.takeIf { it.size == 4 } ?: listOf(32767, 0, 1, 1)
+                    if (fast) { Log.i("medida", "PRUEBA $v"); if (v[0] > 0) setInteger(MediaFormat.KEY_OPERATING_RATE, v[0]); if (v[1] > 0) setInteger(MediaFormat.KEY_FRAME_RATE, v[1])
+                        if (v[2] > 0) { setInteger(MediaFormat.KEY_LOW_LATENCY, 1); setInteger("vendor.qti-ext-dec-low-latency.enable", 1) }
+                        if (v[3] > 0) setInteger("vendor.qti-ext-dec-picture-order.enable", 1) }
                 }
+                c.configure(format(fast), s, null, 0)
+                return c
+                } catch (e: Exception) { runCatching { c.release() }; throw e }
+                }
+                // Si el decodificador rechaza el modo rapido queda inservible: se crea otro.
+                val c = try { build(true) } catch (e: Exception) { Log.w("video", "modo rapido", e); build(false) }
                 codec = c
-                try { c.configure(format(true), s, null, 0) } catch (e: Exception) { Log.w("video", "modo rapido", e); c.configure(format(false), s, null, 0) }
                 c.start()
                 fresh = true
             }
